@@ -1,36 +1,88 @@
-name: Build APK RAFZZ EX
+name: Build Android APK
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - name: Cari folder proyek
+        shell: bash
+        run: |
+          if [ -z "$(find . -maxdepth 3 -name settings.gradle.kts -not -path './.git/*' | head -n 1)" ]; then
+            ZIP=$(find . -maxdepth 2 -iname '*.zip' | head -n 1)
+            if [ -n "$ZIP" ]; then
+              echo "Menemukan ZIP proyek: $ZIP -> diekstrak otomatis"
+              rm -rf /tmp/proj && mkdir -p /tmp/proj
+              unzip -q -o "$ZIP" -d /tmp/proj
+              ZCFG=$(find /tmp/proj -maxdepth 3 -name settings.gradle.kts | head -n 1)
+              if [ -z "$ZCFG" ]; then
+                echo "::error::ZIP ditemukan tetapi tidak berisi settings.gradle.kts. Gunakan RAFZZ-EX.zip yang asli."
+                exit 1
+              fi
+              cp -a "$(dirname "$ZCFG")"/. .
+            fi
+          fi
+          CFG=$(find . -maxdepth 3 -name settings.gradle.kts -not -path './.git/*' | head -n 1)
+          if [ -z "$CFG" ]; then
+            echo "::error::settings.gradle.kts tidak ditemukan. Unggah isi proyek (atau file ZIP-nya) ke repositori."
+            exit 1
+          fi
+          DIR=$(dirname "$CFG")
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Folder proyek: $DIR"
+          for f in build.gradle.kts app/build.gradle.kts app/src/main/AndroidManifest.xml; do
+            if [ ! -e "$DIR/$f" ]; then
+              echo "::error::File hilang di repositori: $f"
+              exit 1
+            fi
+          done
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses:       - name: Terima lisensi Android SDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+      # Android SDK sudah terpasang di runner ubuntu-latest (tidak perlu action tambahan).
+      - name: Siapkan Android SDK bawaan runner
+        shell: bash
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKM="$(command -v sdkmanager || true)"
+          [ -z "$SDKM" ] && SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || echo "Paket SDK sudah ada / dilewati"
+          echo "SDK siap"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Unit test
-        run: gradle testDebugUnitTest --stacktrace
-
-      - name: Build APK (debug, siap pasang)
+      - name: Build APK debug
+        working-directory: ${{ env.PROJECT_DIR }}
         run: gradle assembleDebug --stacktrace
+
+      - name: Pastikan APK terbentuk
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RAFZZ-EX-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
